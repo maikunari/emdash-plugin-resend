@@ -1,5 +1,44 @@
 import { definePlugin, type PluginContext } from "emdash";
 
+interface EmailMessage {
+  to: string | string[];
+  subject: string;
+  text?: string;
+  html?: string;
+}
+
+const EMAIL_RE = /^.+@.+\..+$/;
+
+function isValidEmail(value: string): boolean {
+  return EMAIL_RE.test(value);
+}
+
+async function sendViaResend(
+  ctx: PluginContext,
+  apiKey: string,
+  payload: { from: string; to: string | string[]; subject: string; text?: string; html?: string },
+) {
+  if (!ctx.http) {
+    throw new Error("Missing network:fetch capability");
+  }
+
+  const response = await ctx.http.fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Resend API returned ${response.status}: ${errorText}`);
+  }
+
+  return response;
+}
+
 async function buildSettingsPage(ctx: PluginContext) {
   const hasKey = !!(await ctx.kv.get<string>("settings:apiKey"));
   const fromAddress = (await ctx.kv.get<string>("settings:fromAddress")) ?? "";
@@ -20,6 +59,7 @@ async function buildSettingsPage(ctx: PluginContext) {
             label: "Resend API Key",
             placeholder: "re_...",
             has_value: hasKey,
+            required: true,
           },
           {
             type: "text_input",
@@ -27,6 +67,7 @@ async function buildSettingsPage(ctx: PluginContext) {
             label: "From Address",
             placeholder: "EmDash <hello@yourdomain.com>",
             initial_value: fromAddress,
+            required: true,
           },
         ],
       },
@@ -58,7 +99,7 @@ async function saveSettings(ctx: PluginContext, values: Record<string, unknown>)
     }
     
     if (typeof values.fromAddress === "string") {
-      if (!values.fromAddress.includes("@")) {
+      if (!isValidEmail(values.fromAddress)) {
         return {
           ...(await buildSettingsPage(ctx)),
           toast: { message: "Invalid From Address (must contain @)", type: "error" },
@@ -84,43 +125,25 @@ export default definePlugin({
   hooks: {
     "email:deliver": {
       exclusive: true,
-      handler: async (event: any, ctx: PluginContext) => {
-        if (!ctx.http) {
-          throw new Error("Missing network:fetch capability");
-        }
-
+      handler: async (event: { message: EmailMessage }, ctx: PluginContext) => {
         const apiKey = await ctx.kv.get<string>("settings:apiKey");
         const fromAddress = await ctx.kv.get<string>("settings:fromAddress");
-        
+
         if (!apiKey || !fromAddress) {
           ctx.log.error("Cannot send email: Resend API key or From Address is missing");
           throw new Error("Resend credentials missing. Configure them in plugin settings.");
         }
 
         const { message } = event;
-        
-        const payload = {
+
+        await sendViaResend(ctx, apiKey, {
           from: fromAddress,
           to: message.to,
           subject: message.subject,
           text: message.text,
           html: message.html,
-        };
-        
-        const response = await ctx.http.fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(payload),
         });
-        
-        if (!response.ok) {
-          const errorText = await response.text();
-          throw new Error(`Resend API returned ${response.status}: ${errorText}`);
-        }
-        
+
         ctx.log.info("Email delivered via Resend", { to: message.to });
       },
     },
@@ -150,34 +173,26 @@ export default definePlugin({
             const fromAddress = await ctx.kv.get<string>("settings:fromAddress");
             const testEmailAddress = interaction.values?.testEmailAddress as string;
 
-            if (!apiKey || !fromAddress || !testEmailAddress) {
+            if (!apiKey || !fromAddress) {
               return {
                 ...(await buildSettingsPage(ctx)),
-                toast: { message: "Missing API Key, From Address, or Test Email", type: "error" },
+                toast: { message: "Configure API Key and From Address before sending a test", type: "error" },
               };
             }
 
-            const response = await ctx.http?.fetch("https://api.resend.com/emails", {
-              method: "POST",
-              headers: {
-                "Authorization": `Bearer ${apiKey}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                from: fromAddress,
-                to: testEmailAddress,
-                subject: "Emdash Plugin Test Email",
-                text: "Hello from your EmDash Resend plugin! If you see this, your API credentials are correct.",
-              }),
+            if (!testEmailAddress || !isValidEmail(testEmailAddress)) {
+              return {
+                ...(await buildSettingsPage(ctx)),
+                toast: { message: "Enter a valid test email address", type: "error" },
+              };
+            }
+
+            await sendViaResend(ctx, apiKey, {
+              from: fromAddress,
+              to: testEmailAddress,
+              subject: "Emdash Plugin Test Email",
+              text: "Hello from your EmDash Resend plugin! If you see this, your API credentials are correct.",
             });
-
-            if (!response?.ok) {
-              const err = await response?.text();
-              return {
-                ...(await buildSettingsPage(ctx)),
-                toast: { message: `API Error: ${err}`, type: "error" },
-              };
-            }
 
             return {
               ...(await buildSettingsPage(ctx)),
