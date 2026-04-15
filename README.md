@@ -2,6 +2,8 @@
 
 The official Resend email provider plugin for EmDash CMS.
 
+Requires **EmDash 0.5+**. Works in both sandbox and trusted plugin modes.
+
 ## Installation
 
 ```bash

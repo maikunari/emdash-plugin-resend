@@ -125,7 +125,7 @@ export default definePlugin({
   hooks: {
     "email:deliver": {
       exclusive: true,
-      handler: async (event: { message: EmailMessage }, ctx: PluginContext) => {
+      handler: async (event: { message: EmailMessage; source: string }, ctx: PluginContext) => {
         const apiKey = await ctx.kv.get<string>("settings:apiKey");
         const fromAddress = await ctx.kv.get<string>("settings:fromAddress");
 
